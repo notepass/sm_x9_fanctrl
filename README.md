@@ -266,7 +266,6 @@ Add:
 
 ```ini
 [Service]
-ExecStart=
 ExecStart=/usr/local/sbin/smx9fancontrol.py --monitor --interval 2 --max-speed 40
 ```
 

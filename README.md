@@ -171,6 +171,104 @@ sudo ./smx9fancontrol.py --monitor --interval 2
 
 Default: 2 seconds. Smaller values react faster but generate more IPMI traffic.
 
+## systemd service (monitor mode)
+
+A template unit is included as `smx9fancontrol-monitor.service`. It runs
+`smx9fancontrol.py --monitor` and restores the BMC's automatic fan control
+when the service stops.
+
+### Install
+
+1. Install the script:
+
+   ```bash
+   sudo install -m 755 smx9fancontrol.py /usr/local/sbin/smx9fancontrol.py
+   ```
+
+2. Install the unit:
+
+   ```bash
+   sudo install -m 644 smx9fancontrol-monitor.service \
+       /etc/systemd/system/smx9fancontrol-monitor.service
+   ```
+
+3. Reload systemd and enable the service:
+
+   ```bash
+   sudo systemctl daemon-reload
+   sudo systemctl enable --now smx9fancontrol-monitor.service
+   ```
+
+4. Check the status and logs:
+
+   ```bash
+   systemctl status smx9fancontrol-monitor.service
+   journalctl -u smx9fancontrol-monitor.service -f
+   ```
+
+### Change monitor options
+
+The shipped unit starts the monitor with defaults (2-second interval, no
+ceiling). To change the interval or maximum fan speed, use a systemd override:
+
+```bash
+sudo systemctl edit smx9fancontrol-monitor.service
+```
+
+Add:
+
+```ini
+[Service]
+ExecStart=
+ExecStart=/usr/local/sbin/smx9fancontrol.py --monitor --interval 2 --max-speed 40
+```
+
+The empty `ExecStart=` line is required to clear the original value. Then
+reload and restart:
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl restart smx9fancontrol-monitor.service
+```
+
+You can also edit
+`/etc/systemd/system/smx9fancontrol-monitor.service` directly instead of using
+an override.
+
+### Stop and disable
+
+```bash
+sudo systemctl stop smx9fancontrol-monitor.service
+sudo systemctl disable smx9fancontrol-monitor.service
+```
+
+Stopping sends `SIGTERM`; the script restores the quiet automatic profile.
+The unit also has a safety net:
+
+```ini
+ExecStopPost=-/usr/local/sbin/smx9fancontrol.py --auto
+```
+
+so automatic control is restored even if the monitor process is killed or
+fails. The leading `-` tells systemd to ignore an error from that command.
+
+### Service behaviour notes
+
+- The service runs as `root` because `/dev/ipmi0` is root-only.
+- `Restart=on-failure` retries the monitor after 5 seconds if it fails. This
+  also covers the case where `/dev/ipmi0` is not ready yet at boot.
+- `StartLimitIntervalSec=300` and `StartLimitBurst=3` stop the restart loop
+  after three failures in five minutes. Check the journal if that happens.
+- On an automatic restart, `ExecStopPost` briefly restores automatic control
+  before the new monitor instance takes over. This is intentional: it keeps
+  the last low manual duty from surviving a crash.
+- The first start from an automatic profile causes the same brief full-speed
+  blip as the first `--set` or `--monitor` from the command line.
+- If you install the script somewhere other than `/usr/local/sbin`, update
+  both `ExecStart` and `ExecStopPost` in the unit.
+- Use `systemctl cat smx9fancontrol-monitor.service` to see the effective unit
+  after any overrides.
+
 ## How it works
 
 The X9 BMC normally controls the fans through a **Nuvoton NCT7904D**. On the

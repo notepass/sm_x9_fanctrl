@@ -1,0 +1,27 @@
+# Template systemd unit for smx9fancontrol.py --monitor.
+#
+# Install to /etc/systemd/system/smx9fancontrol-monitor.service
+# Adjust ExecStart/ExecStopPost if the script is not installed in
+# /usr/local/sbin.
+
+[Unit]
+Description=Supermicro X9DRT-F temperature-controlled fan monitor
+After=dev-ipmi0.device
+StartLimitIntervalSec=300
+StartLimitBurst=3
+
+[Service]
+Type=simple
+# Runs as root because /dev/ipmi0 is root-only.
+User=root
+ExecStart=/usr/local/sbin/smx9fancontrol.py --monitor
+# Safety net: restore the BMC's automatic fan control whenever the service
+# stops or fails.  The script itself also restores auto on SIGTERM.
+ExecStopPost=-/usr/local/sbin/smx9fancontrol.py --auto
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=15
+KillSignal=SIGTERM
+
+[Install]
+WantedBy=multi-user.target

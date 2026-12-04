@@ -280,6 +280,241 @@ The first transition from an automatic profile to `Full` causes a brief
 full-speed moment. The script cannot avoid that; it can only avoid repeating
 it when the BMC is already in `Full`.
 
+## Porting to another X9 board
+
+The values in this README are specific to the X9DRT-F. The IPMI command family
+is generic, but the following are board-specific:
+
+- which fan controller is used
+- its I2C address
+- the register/command bytes
+- which zone controls which fans
+- the BMC sensor numbers
+- whether manual duty is supported at all
+
+### Quick decision tree
+
+1. If someone has already posted a working raw command for your exact board,
+   start there.
+2. If the fan controller is on the **host** SMBus, use the host I2C path
+   (like the X8/W83795 scripts) instead of the BMC command.
+3. If the fan controller is on the BMC's private bus, identify it from the
+   board manual or the BMC firmware.
+4. Use a read-only probe to confirm the I2C address.
+5. Set the BMC to `Full`, test a moderate duty, and restore automatic control.
+
+### 1. Identify the fan controller
+
+Use whatever information you have:
+
+- board manual, block diagram, or component photos
+- `lspci`, `sensors`, or `i2cdetect` on the host
+- strings/probe tables in the BMC firmware
+- community posts for the same board
+
+Common fan controllers on Supermicro boards:
+
+| Controller | Bus | Typical 7-bit address | 8-bit address for IPMI | Notes |
+|---|---|---|---|---|
+| NCT7904D | I2C | `0x2E` | `0x5C` | Used on the X9DRT-F |
+| W83795 | I2C | `0x2F` | `0x5E` | Used by the X8 scripts; may be on the host SMBus |
+| NCT6776F | LPC | n/a | n/a | Not reached by the `0x30 0x91` I2C command |
+| other | varies | varies | varies | Verify the register map before writing |
+
+Do not assume the host `i2cdetect` result is complete. On many X9 boards the
+BMC is the I2C master for the fan controller, so the device does not appear on
+the host SMBus at all. That is the case on the X9DRT-F.
+
+### 2. Convert between 7-bit and 8-bit addresses
+
+Linux `i2c-dev` uses **7-bit** addresses. The Supermicro IPMI I2C command uses
+**8-bit** addresses:
+
+```text
+8-bit address = 7-bit address << 1
+```
+
+Example: `0x2E << 1 = 0x5C`.
+
+Do not put the 7-bit address directly into the IPMI command.
+
+### 3. Find the I2C address
+
+There are four practical ways, from easiest to most involved.
+
+#### A. Use an existing command for the same board
+
+If a forum post or script already has a working command for your exact board,
+use its address as the starting point. Verify it with the read command below.
+
+#### B. Read the board manual or chip datasheet
+
+If the manual names the fan controller, the datasheet usually gives the
+SMBus address or the address-selection scheme. Convert the 7-bit address to
+8-bit for the IPMI command.
+
+#### C. Extract the BMC firmware
+
+This is the most reliable method when no one has posted the board. It is what
+was done for the X9DRT-F.
+
+1. Download the exact BMC firmware for the board from Supermicro's download
+   center and verify the published hashes.
+2. Extract the zip and identify the firmware image (`.bin`).
+3. Find the cramfs root filesystem partition. The little-endian cramfs magic
+   is `45 3d cd 28`. Tools such as `binwalk`, `7z`, `fsck.cramfs`, or a loop
+   mount can help.
+4. Extract the root filesystem. On the X9DRT-F firmware, `7z` could open the
+   cramfs image directly.
+5. Look for the platform library and fan-controller strings:
+
+   ```bash
+   strings -a lib/libutility.so | grep -iE 'NCT7904|NCT6776|W83795|Fan'
+   readelf -sW lib/libutility.so | grep -iE 'NCT7904|ProbeTable'
+   ```
+
+6. Inspect the board-specific probe table. On the X9DRT-F, the relevant symbol
+   was `NCT7904D_X9DRT_F_ProbeTable`, and the table contained the `0x5C`
+   address. Use `readelf`/`nm` to find the symbol address and size, then dump
+   the bytes with `od`, `xxd`, or `hexdump`.
+
+This requires Linux and ELF familiarity, but it is deterministic. For an
+uncommon board it is usually faster and safer than guessing addresses.
+
+#### D. Probe with the read command
+
+The I2C read command used by the X9DRT-F is:
+
+```text
+0x30 0x90 <addr8> 0x03 0x10 0x01
+```
+
+Try candidate 8-bit addresses such as `0x5A`, `0x5C`, and `0x5E`.
+
+Interpret the completion code:
+
+- `0x00` and a duty byte: the device answered and looks like an NCT7904D
+- `0x82`: no ACK at that address (wrong address, or not an I2C device)
+- `0xCC`: the command exists but the data/register is not accepted (different
+  chip or register map)
+
+Use reads first. Do **not** blindly write to unknown I2C addresses: you can
+disturb unrelated devices on the BMC's bus.
+
+### 4. Confirm the register and zone
+
+For the NCT7904D on the X9DRT-F:
+
+```text
+command/register byte : 0x03
+zone 0                : 0x10   -> FAN1/FAN3/FAN4
+zone 1                : 0x11   -> no effect on this board
+read duty             : 0x30 0x90 <addr8> 0x03 0x10 0x01
+write duty            : 0x30 0x91 <addr8> 0x03 0x10 <duty>
+```
+
+Other fan controllers may use a different register map. Do not assume that
+`0x03` and `0x10` apply to a W83795, NCT6776F, or an unknown chip.
+
+### 5. Test a write safely
+
+1. Select the BMC `Full` profile:
+
+   ```text
+   0x30 0x45 0x01 0x01
+   ```
+
+2. Write a moderate duty, for example `0x40` (~25 %):
+
+   ```text
+   0x30 0x91 <addr8> 0x03 0x10 0x40
+   ```
+
+3. Watch the fan readings and temperatures for several seconds.
+4. If nothing changes, try zone 1 or another candidate address. A `0x82`
+   response means no ACK; `0xCC` means the address/command was accepted but
+   the data format is wrong.
+5. Restore automatic control:
+
+   ```text
+   0x30 0x45 0x01 0x03
+   ```
+
+Never leave a low manual duty running unattended while you are still
+experimenting.
+
+### 6. If manual duty is not supported
+
+Some X9 boards do not expose manual fan duty through IPMI. In that case:
+
+- Try the fan-profile command alone:
+
+  ```text
+  0x30 0x45 0x00          # get current profile
+  0x30 0x45 0x01 <mode>   # set profile
+  ```
+
+  The generic X9/X10 numbering is `0` Standard, `1` Full, `2` Optimal, `4`
+  Heavy IO. Some firmware uses `3` for the quiet profile and rejects `2`, as
+  the X9DRT-F does.
+
+- If the board uses an NCT6776F (LPC Super I/O), the `0x30 0x91` I2C command
+  will not reach it. Use the BMC's own profile controls, or investigate a
+  host-side LPC driver.
+- If the BMC firmware does not implement manual fan control, the practical
+  options are BMC profile selection, a newer BMC firmware (if one exists), or
+  hardware changes.
+
+### 7. Adapt `smx9fancontrol.py`
+
+For a board that uses the same NCT7904D register layout, change these values
+near the top of the script:
+
+```python
+NCT7904D_ADDR = 0x5C
+NCT7904D_CMD = 0x03
+ZONE0 = 0x10
+MODE_QUIET = 3
+FAN_SENSORS = (
+    (65, "FAN1"),
+    (67, "FAN3"),
+    (68, "FAN4"),
+)
+TEMP_SENSORS = (
+    (1, "CPU1 Temp"),
+    (2, "CPU2 Temp"),
+    (10, "PCH Temp"),
+    (17, "System Temp"),
+    (18, "Peripheral Temp"),
+)
+```
+
+Then verify in this order:
+
+```bash
+sudo ./smx9fancontrol.py --status
+sudo ./smx9fancontrol.py --set 30
+sudo ./smx9fancontrol.py --auto
+sudo ./smx9fancontrol.py --monitor
+```
+
+The sensor numbers are board-specific. Use `ipmitool sdr`, an SDR dump, or a
+small IPMI SDR reader to identify the fan and temperature sensor numbers for
+your board.
+
+### 8. A note on expectations
+
+Finding the address is often the hardest part, but it is not the only
+requirement. Manual control also needs:
+
+- the fan controller to be reachable from the BMC over I2C
+- the correct register/zone map
+- a BMC `Full` mode that stops the automatic fan curve
+- a BMC that actually implements the `0x30 0x91` OEM I2C command
+
+If any of those are missing, the board may only support the profile-based fan
+control.
+
 ## Requirements
 
 - Linux with the IPMI kernel interface and `/dev/ipmi0`

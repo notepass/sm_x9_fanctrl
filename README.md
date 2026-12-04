@@ -16,6 +16,11 @@ The script does **not** need `ipmitool`; it speaks raw IPMI directly to
 > **Note:** This is specific to the X9DRT-F and its NCT7904D fan controller.
 > Other X9 boards may use a different BMC, fan controller, or I2C address.
 
+## AI notice
+The contents of this repo are AI-generated. Overall, the code here reuses the classic known 
+``0x30 0x91 0x5A 0x03 0x10 <duty>`` impi command, but with an updated I2C address to work
+on this specific system.
+
 ## Usage
 
 Run the script as root, because `/dev/ipmi0` is root-only:
@@ -344,18 +349,6 @@ sudo ./smx9fancontrol.py --set 30
 
 This is expected on the first transition from an automatic profile to `Full`.
 Repeated `--set` calls in `Full` mode do not repeat the blip.
-
-## Related files
-
-The other scripts in this directory are for older X8 boards and use a W83795
-fan controller at I2C address `0x2F`:
-
-- `smx8fancontrol.py`
-- `w83795-manual.py`
-- `setFanSpeed.sh`
-
-They do not apply to the X9DRT-F, which uses the BMC/NCT7904D path described
-above.
 
 ## Disclaimer
 

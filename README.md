@@ -16,6 +16,53 @@ The script does **not** need `ipmitool`; it speaks raw IPMI directly to
 > **Note:** This is specific to the X9DRT-F and its NCT7904D fan controller.
 > Other X9 boards may use a different BMC, fan controller, or I2C address.
 
+## Contents
+
+- [AI notice](#ai-notice)
+- [Usage](#usage)
+  - [`--status`](#--status)
+  - [`--set PERCENT`](#--set-percent)
+  - [`--auto`](#--auto)
+  - [`--monitor`](#--monitor)
+    - [Monitor curve](#monitor-curve)
+    - [Fan-speed ceiling](#fan-speed-ceiling)
+    - [Monitor interval](#monitor-interval)
+- [systemd service (monitor mode)](#systemd-service-monitor-mode)
+  - [Install](#install)
+  - [Change monitor options](#change-monitor-options)
+  - [Stop and disable](#stop-and-disable)
+  - [Service behaviour notes](#service-behaviour-notes)
+- [How it works](#how-it-works)
+  - [IPMI commands used](#ipmi-commands-used)
+  - [Fan profiles on this BMC](#fan-profiles-on-this-bmc)
+  - [Fan zones](#fan-zones)
+  - [Why the common X9 command fails](#why-the-common-x9-command-fails)
+  - [Why Full mode is required](#why-full-mode-is-required)
+- [Porting to another X9 board](#porting-to-another-x9-board)
+  - [Quick decision tree](#quick-decision-tree)
+  - [1. Identify the fan controller](#1-identify-the-fan-controller)
+  - [2. Convert between 7-bit and 8-bit addresses](#2-convert-between-7-bit-and-8-bit-addresses)
+  - [3. Find the I2C address](#3-find-the-i2c-address)
+    - [A. Use an existing command for the same board](#a-use-an-existing-command-for-the-same-board)
+    - [B. Read the board manual or chip datasheet](#b-read-the-board-manual-or-chip-datasheet)
+    - [C. Extract the BMC firmware](#c-extract-the-bmc-firmware)
+    - [D. Probe with the read command](#d-probe-with-the-read-command)
+  - [4. Confirm the register and zone](#4-confirm-the-register-and-zone)
+  - [5. Test a write safely](#5-test-a-write-safely)
+  - [6. If manual duty is not supported](#6-if-manual-duty-is-not-supported)
+  - [7. Adapt `smx9fancontrol.py`](#7-adapt-smx9fancontrolpy)
+  - [8. A note on expectations](#8-a-note-on-expectations)
+- [Requirements](#requirements)
+- [Safety notes](#safety-notes)
+- [Troubleshooting](#troubleshooting)
+  - [`Permission denied opening /dev/ipmi0`](#permission-denied-opening-devipmi0)
+  - [`Cannot open /dev/ipmi0`](#cannot-open-devipmi0)
+  - [`BMC returned 0x82`](#bmc-returned-0x82)
+  - [`BMC returned 0xCC`](#bmc-returned-0xcc)
+  - [Status shows `Full`, but changing the duty has no effect](#status-shows-full-but-changing-the-duty-has-no-effect)
+  - [Fans briefly go to full speed](#fans-briefly-go-to-full-speed)
+- [Disclaimer](#disclaimer)
+
 ## AI notice
 The contents of this repo are AI-generated. Overall, the code here reuses the classic known 
 ``0x30 0x91 0x5A 0x03 0x10 <duty>`` impi command, but with an updated I2C address to work
